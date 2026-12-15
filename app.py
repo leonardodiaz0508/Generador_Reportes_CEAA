@@ -19,38 +19,47 @@ st.set_page_config(
 # ---------------------------------------------------------
 # 1. UTILIDADES DE NORMALIZACIÓN Y LIMPIEZA
 # ---------------------------------------------------------
-def normalizar_texto(texto):
-    if pd.isna(texto):
+def limpiar_celda_texto(valor):
+    """Convierte cualquier valor de celda a texto limpio, evitando errores con vacíos o booleanos."""
+    if valor is None or pd.isna(valor) or isinstance(valor, bool):
         return ""
-    s = str(texto).strip().upper()
+    texto = str(valor).strip()
+    return "" if texto.lower() in ("nan", "none", "nat") else texto
+
+def normalizar_texto(texto):
+    s = limpiar_celda_texto(texto).upper()
+    if not s:
+        return ""
     s = "".join(c for c in unicodedata.normalize("NFD", s) if unicodedata.category(c) != "Mn")
     s = re.sub(r"[^A-Z0-9\s]", " ", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s
 
 def limpiar_obra(texto):
-    if pd.isna(texto):
+    s = limpiar_celda_texto(texto)
+    if not s:
         return ""
-    texto = str(texto).strip()
     # Quita prefijos como "2026/FOFIR-00877 - " o "2026/FOFIR - - "
-    limpio = re.sub(r"^\d{4}/[A-Za-z0-9]+\s*-\s*(?:\d+\s*-\s*|-\s*)", "", texto)
+    limpio = re.sub(r"^\d{4}/[A-Za-z0-9]+\s*-\s*(?:\d+\s*-\s*|-\s*)", "", s)
     return limpio.strip()
 
 def extraer_clave_obra(texto):
-    if pd.isna(texto):
+    s = limpiar_celda_texto(texto)
+    if not s:
         return ""
-    m = re.match(r"^(\d{4}/[A-Za-z0-9]+-\d+)", str(texto).strip())
+    m = re.match(r"^(\d{4}/[A-Za-z0-9]+-\d+)", s)
     return m.group(1).upper() if m else ""
 
 def extraer_expediente_base(exp):
-    if pd.isna(exp):
+    s = limpiar_celda_texto(exp)
+    if not s:
         return ""
     # Extrae la raíz tipo "N0924/26/06-2026" ignorando sufijos "/M1 - [2026]"
-    m = re.match(r"^([A-Za-z0-9]+/\d{2}/\d{2}-\d{4})", str(exp).strip())
+    m = re.match(r"^([A-Za-z0-9]+/\d{2}/\d{2}-\d{4})", s)
     return m.group(1).upper() if m else ""
 
 def extraer_importe(valor):
-    if pd.isna(valor):
+    if valor is None or pd.isna(valor) or isinstance(valor, bool):
         return 0.0
     if isinstance(valor, (int, float)):
         return float(valor)
@@ -62,32 +71,31 @@ def extraer_importe(valor):
     return 0.0
 
 def limpiar_movimiento(texto):
-    if pd.isna(texto):
-        return ""
-    return str(texto).split("/")[0].strip()
+    s = limpiar_celda_texto(texto)
+    return s.split("/")[0].strip() if s else ""
 
 def separar_estado(texto):
-    if pd.isna(texto):
+    s = limpiar_celda_texto(texto)
+    if not s:
         return "", "", ""
-    texto = str(texto).strip()
-    match = re.match(r"^(.*?)\s+(\d{2}/\d{2}/\d{4})\s+(\d{2}:\d{2}:\d{2})$", texto)
+    match = re.match(r"^(.*?)\s+(\d{2}/\d{2}/\d{4})\s+(\d{2}:\d{2}:\d{2})$", s)
     if match:
         return match.group(1).strip(), match.group(2), match.group(3)
-    return texto, "", ""
+    return s, "", ""
 
 def separar_fecha_hora(valor):
-    if pd.isna(valor):
+    if valor is None or pd.isna(valor) or isinstance(valor, bool):
         return "", ""
     if isinstance(valor, (pd.Timestamp, datetime)):
         return valor.strftime("%d/%m/%Y"), valor.strftime("%H:%M:%S")
-    partes = str(valor).strip().split(" ")
+    partes = limpiar_celda_texto(valor).split(" ")
     fecha = partes[0] if len(partes) > 0 else ""
     hora = partes[1] if len(partes) > 1 else ""
     return fecha, hora
 
 def formatear_localidad(loc, mun):
-    l_str = str(loc).strip() if pd.notna(loc) and str(loc).strip().lower() not in ("nan", "none", "") else ""
-    m_str = str(mun).strip() if pd.notna(mun).strip().lower() not in ("nan", "none", "") else ""
+    l_str = limpiar_celda_texto(loc)
+    m_str = limpiar_celda_texto(mun)
     if not l_str and not m_str:
         return "n/a"
     if l_str and not m_str:
@@ -119,34 +127,32 @@ def cargar_catalogo_obras(archivo_bd):
     frames = []
     for h in hojas_objetivo:
         df_h = pd.read_excel(archivo_bd, sheet_name=h)
-        # Filtrar filas basura o encabezados repetidos
         if "NOMBRE DEL PROYECTO" in df_h.columns:
             df_h = df_h[df_h["NOMBRE DEL PROYECTO"].notna()].copy()
             frames.append(df_h)
 
     if not frames:
-        return []
+        raise ValueError(
+            "El archivo de Base de Datos de Obras no contiene la columna 'NOMBRE DEL PROYECTO' en las hojas SIDET."
+        )
 
     df_cat = pd.concat(frames, ignore_index=True)
     catalogo = []
 
     for _, r in df_cat.iterrows():
         exp_base = extraer_expediente_base(r.get("EXPEDIENTE TÉCNICO"))
-        clave = extraer_clave_obra(r.get("CLAVE DE OBRA"))
-        if not clave:
-            clave = extraer_clave_obra(r.get("CLAVE DE OBRA.1"))
-        if not clave:
-            clave = extraer_clave_obra(r.get("CLAVE DE OBRA.2"))
+        clave = (
+            extraer_clave_obra(r.get("CLAVE DE OBRA"))
+            or extraer_clave_obra(r.get("CLAVE DE OBRA.1"))
+            or extraer_clave_obra(r.get("CLAVE DE OBRA.2"))
+        )
 
-        nombre_raw = r.get("NOMBRE DEL PROYECTO") or r.get("NOMBRE DE LA OBRA")
+        nombre_raw = r.get("NOMBRE DEL PROYECTO") if pd.notna(r.get("NOMBRE DEL PROYECTO")) else r.get("NOMBRE DE LA OBRA")
         nombre_norm = normalizar_texto(limpiar_obra(nombre_raw))
-        programa = str(r.get("PROGRAMA", "")).strip() if pd.notna(r.get("PROGRAMA")) else ""
-        if not programa and "PROGRAMA.1" in r and pd.notna(r.get("PROGRAMA.1")):
-            programa = str(r.get("PROGRAMA.1")).strip()
 
+        programa = limpiar_celda_texto(r.get("PROGRAMA")) or limpiar_celda_texto(r.get("PROGRAMA.1"))
         localidad_fmt = formatear_localidad(r.get("LOCALIDAD"), r.get("MUNICIPIO"))
 
-        # Calcular puntaje de completitud para priorizar filas más llenas
         score = sum(bool(x) for x in [exp_base, clave, programa, localidad_fmt != "n/a"])
         catalogo.append({
             "exp_base": exp_base,
@@ -157,7 +163,6 @@ def cargar_catalogo_obras(archivo_bd):
             "score": score,
         })
 
-    # Ordenar de más completo a menos completo para evitar tomar filas incompletas duplicadas
     catalogo.sort(key=lambda x: x["score"], reverse=True)
     return catalogo
 
@@ -198,8 +203,17 @@ def buscar_en_catalogo(exp_base, clave, obra_limpia, catalogo):
 # 3. PROCESAMIENTO PRINCIPAL SIFAP + CRUCE
 # ---------------------------------------------------------
 def procesar_sifap(df_raw, catalogo):
+    columnas_requeridas = ["Folio", "Obra", "Tipo de Movimiento"]
+    faltantes = [c for c in columnas_requeridas if c not in df_raw.columns]
+    if faltantes:
+        raise ValueError(
+            f"La hoja seleccionada no parece ser del SIFAP (faltan las columnas: {', '.join(faltantes)})."
+        )
+
+    df_valido = df_raw[df_raw["Folio"].notna()].copy()
     registros = []
-    for idx, row in df_raw.iterrows():
+
+    for idx, row in df_valido.iterrows():
         fecha_reg, hora_reg = separar_fecha_hora(row.get("Fecha Registro"))
         est_txt, est_fecha, est_hora = separar_estado(row.get("Estado de Solicitud"))
         fecha_acuse, hora_acuse = separar_fecha_hora(row.get("Fecha de Acuse"))
@@ -207,7 +221,7 @@ def procesar_sifap(df_raw, catalogo):
         obra_raw = row.get("Obra")
         obra_limpia = limpiar_obra(obra_raw)
         clave_obra = extraer_clave_obra(obra_raw)
-        exp_val = str(row.get("Id_Expediente_Val", "")).strip() if pd.notna(row.get("Id_Expediente_Val")) else ""
+        exp_val = limpiar_celda_texto(row.get("Id_Expediente_Val"))
         exp_base = extraer_expediente_base(exp_val)
         movimiento = limpiar_movimiento(row.get("Tipo de Movimiento"))
 
@@ -216,13 +230,13 @@ def procesar_sifap(df_raw, catalogo):
         registros.append({
             "Incluir": True,
             "Cruce BD": estado_cruce,
-            "Cvo.": idx + 1,
-            "Folio": str(row.get("Folio", "")).strip(),
+            "Cvo.": len(registros) + 1,
+            "Folio": limpiar_celda_texto(row.get("Folio")),
             "Clave de obra": exp_val,
             "Fecha Registro": fecha_reg,
             "Hora de Registro": hora_reg,
             "Obra": obra_limpia,
-            "CRI (Rubro de Ingreso)": str(row.get("Rubro de Ingreso", "")).strip() if pd.notna(row.get("Rubro de Ingreso")) else "",
+            "CRI (Rubro de Ingreso)": limpiar_celda_texto(row.get("Rubro de Ingreso")),
             "Importe": extraer_importe(row.get("Importe")),
             "Tipo de Movimiento": movimiento,
             "Estado de Solicitud": est_txt,
@@ -231,7 +245,7 @@ def procesar_sifap(df_raw, catalogo):
             "Instancia en Turno": inferir_instancia(prog_match, movimiento),
             "Localidad": loc_match,
             "Programa de la Obra/Acción": prog_match,
-            "Oficio de Obra": str(row.get("Oficio de Obra", "")).strip() if pd.notna(row.get("Oficio de Obra")) else "",
+            "Oficio de Obra": limpiar_celda_texto(row.get("Oficio de Obra")),
             "Fecha de Acuse": fecha_acuse,
             "Hora de Acuse": hora_acuse,
         })
@@ -315,12 +329,12 @@ def generar_reporte_excel(df_editado, fecha_reporte, anio_inversion):
 
         sub_df = df_activos[df_activos["Instancia en Turno"] == sec["clave"]]
         for num, (_, r) in enumerate(sub_df.iterrows(), start=1):
-            proyecto = str(r["Obra"] or "").strip()
-            localidad = str(r["Localidad"] or "").strip() or "n/a"
-            programa = str(r["Programa de la Obra/Acción"] or "").strip()
+            proyecto = limpiar_celda_texto(r["Obra"])
+            localidad = limpiar_celda_texto(r["Localidad"]) or "n/a"
+            programa = limpiar_celda_texto(r["Programa de la Obra/Acción"])
             monto = float(r["Importe"]) if pd.notna(r["Importe"]) else 0.0
-            tipo_oficio = str(r["Tipo de Movimiento"] or "").strip()
-            folio = str(r["Folio"] or "").strip()
+            tipo_oficio = limpiar_celda_texto(r["Tipo de Movimiento"])
+            folio = limpiar_celda_texto(r["Folio"])
 
             valores = [num, proyecto, localidad, programa, monto, tipo_oficio, folio]
             for idx_v, val in enumerate(valores, start=2):
@@ -396,11 +410,16 @@ if archivo_sifap is not None:
         hoja_default = "SIFAP" if "SIFAP" in xls.sheet_names else xls.sheet_names[0]
         hoja_sel = st.selectbox("Hoja de origen del SIFAP", xls.sheet_names, index=xls.sheet_names.index(hoja_default))
 
-        catalogo = cargar_catalogo_obras(archivo_bd) if archivo_bd is not None else []
+        catalogo = []
+        if archivo_bd is not None:
+            try:
+                catalogo = cargar_catalogo_obras(archivo_bd)
+            except Exception as err_bd:
+                st.warning(f"⚠️ No se pudo leer el archivo de Obras y Acciones: {err_bd}. Puedes continuar capturando los datos manualmente en la tabla.")
+
         df_raw = pd.read_excel(archivo_sifap, sheet_name=hoja_sel)
         df_limpio = procesar_sifap(df_raw, catalogo)
 
-        # Métricas rápidas de cruce
         if catalogo:
             exactos = df_limpio["Cruce BD"].str.startswith("🟢").sum()
             similares = df_limpio["Cruce BD"].str.startswith("🟡").sum()
@@ -466,5 +485,12 @@ if archivo_sifap is not None:
                 use_container_width=True,
             )
 
-    except Exception as e:
-        st.error(f"Error al procesar los archivos. Verifica que tengan las columnas esperadas. Detalle: {e}")
+    except ValueError as ve:
+        st.warning(f"⚠️ {ve}")
+    except Exception:
+        st.error(
+            "⚠️ No fue posible procesar el archivo cargado. Por favor verifica que:\n"
+            "1. El archivo **1️⃣ Archivo del SIFAP** sea el exportado directamente del sistema SIFAP (`.xlsx`).\n"
+            "2. Hayas elegido la pestaña correcta en el selector **Hoja de origen del SIFAP**.\n"
+            "3. El archivo no esté protegido con contraseña ni dañado."
+        )
