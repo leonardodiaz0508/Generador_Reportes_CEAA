@@ -17,6 +17,29 @@ st.set_page_config(
 )
 
 # ---------------------------------------------------------
+# 0. CATÁLOGO OFICIAL DE LOS 84 MUNICIPIOS DE HIDALGO
+# ---------------------------------------------------------
+MUNICIPIOS_84 = [
+    "Acatlán", "Acaxochitlán", "Actopan", "Agua Blanca de Iturbide", "Ajacuba",
+    "Alfajayucan", "Almoloya", "Apan", "Atitalaquia", "Atlapexco",
+    "Atotonilco de Tula", "Atotonilco el Grande", "Calnali", "Cardonal", "Chapantongo",
+    "Chapulhuacán", "Chilcuautla", "Cuautepec de Hinojosa", "El Arenal", "Eloxochitlán",
+    "Emiliano Zapata", "Epazoyucan", "Francisco I. Madero", "Huasca de Ocampo", "Huautla",
+    "Huazalingo", "Huehuetla", "Huejutla de Reyes", "Huichapan", "Ixmiquilpan",
+    "Jacala de Ledezma", "Jaltocán", "Juárez Hidalgo", "La Misión", "Lolotla",
+    "Metepec", "Metztitlán", "Mineral de la Reforma", "Mineral del Chico", "Mineral del Monte",
+    "Mixquiahuala de Juárez", "Molango de Escamilla", "Nicolás Flores", "Nopala de Villagrán", "Omitlán de Juárez",
+    "Pachuca de Soto", "Pacula", "Pisaflores", "Progreso de Obregón", "San Agustín Metzquititlán",
+    "San Agustín Tlaxiaca", "San Bartolo Tutotepec", "San Felipe Orizatlán", "San Salvador", "Santiago de Anaya",
+    "Santiago Tulantepec de Lugo Guerrero", "Singuilucan", "Tasquillo", "Tecozautla", "Tenango de Doria",
+    "Tepeapulco", "Tepehuacán de Guerrero", "Tepeji del Río de Ocampo", "Tepetitlán", "Tetepango",
+    "Tezontepec de Aldama", "Tianguistengo", "Tizayuca", "Tlahuelilpan", "Tlahuiltepa",
+    "Tlanalapa", "Tlanchinol", "Tlaxcoapan", "Tolcayuca", "Tula de Allende",
+    "Tulancingo de Bravo", "Villa de Tezontepec", "Xochiatipan", "Xochicoatlán", "Yahualica",
+    "Zacualtipán de Ángeles", "Zapotlán de Juárez", "Zempoala", "Zimapán"
+]
+
+# ---------------------------------------------------------
 # 1. UTILIDADES DE NORMALIZACIÓN Y LIMPIEZA
 # ---------------------------------------------------------
 def limpiar_celda_texto(valor):
@@ -34,6 +57,51 @@ def normalizar_texto(texto):
     s = re.sub(r"[^A-Z0-9\s]", " ", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s
+
+# Diccionario de búsqueda ordenado de mayor a menor longitud para evitar coincidencias parciales
+ALIAS_MUNICIPIOS = [(normalizar_texto(m), m) for m in MUNICIPIOS_84] + [
+    ("PACHUCA", "Pachuca de Soto"),
+    ("TULA", "Tula de Allende"),
+    ("TULANCINGO", "Tulancingo de Bravo"),
+    ("SANTIAGO TULANTEPEC", "Santiago Tulantepec de Lugo Guerrero"),
+    ("TEPEJI DEL RIO", "Tepeji del Río de Ocampo"),
+    ("AGUA BLANCA", "Agua Blanca de Iturbide"),
+    ("MIXQUIAHUALA", "Mixquiahuala de Juárez"),
+    ("NOPALA", "Nopala de Villagrán"),
+    ("ZACUALTIPAN", "Zacualtipán de Ángeles"),
+    ("JACALA", "Jacala de Ledezma"),
+    ("MOLANGO", "Molango de Escamilla"),
+    ("OMITLAN", "Omitlán de Juárez"),
+    ("SAN AGUSTIN METZQUITITLAN", "San Agustín Metzquititlán"),
+]
+ALIAS_MUNICIPIOS.sort(key=lambda x: len(x[0]), reverse=True)
+
+def rescatar_ubicacion_desde_obra(obra_limpia):
+    """Nivel 4: Extrae localidad y/o municipio directamente del texto del proyecto."""
+    obra_up = limpiar_celda_texto(obra_limpia).upper()
+    obra_n = normalizar_texto(obra_limpia)
+    if not obra_n:
+        return "n/a"
+
+    mun_encontrado = ""
+    for alias_n, nombre_oficial in ALIAS_MUNICIPIOS:
+        if re.search(rf"\b{re.escape(alias_n)}\b", obra_n):
+            mun_encontrado = nombre_oficial
+            break
+
+    loc_encontrada = ""
+    m_loc = re.search(
+        r"\b(?:EN\s+LA\s+)?LOCALIDAD\s+(?:DE\s+|DEL\s+)?([A-ZÁÉÍÓÚÑ0-9\s]+?)(?=\s*(?:,|\(|-|EN\s+EL\s+MUNICIPIO|MUNICIPIO\s+DE|HIDALGO|HGO|$))",
+        obra_up
+    )
+    if m_loc:
+        candidato = m_loc.group(1).strip().title()
+        if normalizar_texto(candidato) != normalizar_texto(mun_encontrado):
+            loc_encontrada = candidato
+    elif re.search(r"\bCABECERA\s+MUNICIPAL\b", obra_n):
+        loc_encontrada = "Cabecera Municipal"
+
+    return formatear_localidad(loc_encontrada, mun_encontrado)
 
 def limpiar_obra(texto):
     s = limpiar_celda_texto(texto)
@@ -54,7 +122,6 @@ def extraer_expediente_base(exp):
     s = limpiar_celda_texto(exp)
     if not s:
         return ""
-    # Extrae la raíz tipo "N0924/26/06-2026" ignorando sufijos "/M1 - [2026]"
     m = re.match(r"^([A-Za-z0-9]+/\d{2}/\d{2}-\d{4})", s)
     return m.group(1).upper() if m else ""
 
@@ -116,7 +183,7 @@ def inferir_instancia(programa, movimiento):
     return "Programación"
 
 # ---------------------------------------------------------
-# 2. CARGA Y MOTOR DE CRUCE (BD OBRAS Y ACCIONES)
+# 2. CARGA Y MOTOR DE CRUCE (4 NIVELES)
 # ---------------------------------------------------------
 def cargar_catalogo_obras(archivo_bd):
     xls = pd.ExcelFile(archivo_bd)
@@ -167,37 +234,57 @@ def cargar_catalogo_obras(archivo_bd):
     return catalogo
 
 def buscar_en_catalogo(exp_base, clave, obra_limpia, catalogo):
-    if not catalogo:
-        return "n/a", "", "🔴 Sin BD"
+    loc_res = "n/a"
+    prog_res = ""
+    etiqueta = ""
 
-    # Nivel 1: Expediente Técnico Raíz exacto
-    if exp_base:
-        for item in catalogo:
-            if item["exp_base"] and item["exp_base"] == exp_base:
-                return item["localidad"], item["programa"], "🟢 Exacto (Exp.)"
+    if catalogo:
+        # Nivel 1: Expediente Técnico Raíz exacto
+        if exp_base:
+            for item in catalogo:
+                if item["exp_base"] and item["exp_base"] == exp_base:
+                    loc_res, prog_res, etiqueta = item["localidad"], item["programa"], "🟢 Exacto (Exp.)"
+                    break
 
-    # Nivel 2: Clave de Obra exacta
-    if clave:
-        for item in catalogo:
-            if item["clave"] and item["clave"] == clave:
-                return item["localidad"], item["programa"], "🟢 Exacto (Clave)"
+        # Nivel 2: Clave de Obra exacta
+        if not etiqueta and clave:
+            for item in catalogo:
+                if item["clave"] and item["clave"] == clave:
+                    loc_res, prog_res, etiqueta = item["localidad"], item["programa"], "🟢 Exacto (Clave)"
+                    break
 
-    # Nivel 3: Similitud de Nombre del Proyecto (>= 0.85)
-    obra_norm = normalizar_texto(obra_limpia)
-    if obra_norm:
-        mejor_item = None
-        mejor_ratio = 0.0
-        for item in catalogo:
-            if not item["nombre_norm"]:
-                continue
-            ratio = difflib.SequenceMatcher(None, obra_norm, item["nombre_norm"]).ratio()
-            if ratio > mejor_ratio:
-                mejor_ratio = ratio
-                mejor_item = item
-        if mejor_item and mejor_ratio >= 0.85:
-            return mejor_item["localidad"], mejor_item["programa"], f"🟡 Nombre ({int(mejor_ratio*100)}%)"
+        # Nivel 3: Similitud de Nombre del Proyecto (>= 0.85)
+        if not etiqueta:
+            obra_norm = normalizar_texto(obra_limpia)
+            if obra_norm:
+                mejor_item = None
+                mejor_ratio = 0.0
+                for item in catalogo:
+                    if not item["nombre_norm"]:
+                        continue
+                    ratio = difflib.SequenceMatcher(None, obra_norm, item["nombre_norm"]).ratio()
+                    if ratio > mejor_ratio:
+                        mejor_ratio = ratio
+                        mejor_item = item
+                if mejor_item and mejor_ratio >= 0.85:
+                    loc_res = mejor_item["localidad"]
+                    prog_res = mejor_item["programa"]
+                    etiqueta = f"🟡 Nombre ({int(mejor_ratio*100)}%)"
 
-    return "n/a", "", "🔴 Manual"
+    # Nivel 4: Rescate textual desde el nombre de la Obra si localidad quedó vacía / n/a
+    if loc_res == "n/a":
+        loc_texto = rescatar_ubicacion_desde_obra(obra_limpia)
+        if loc_texto != "n/a":
+            loc_res = loc_texto
+            if etiqueta:
+                etiqueta += " + Loc. texto"
+            else:
+                etiqueta = "🔵 Rescate texto"
+
+    if not etiqueta:
+        etiqueta = "🔴 Manual" if catalogo else "🔴 Sin BD"
+
+    return loc_res, prog_res, etiqueta
 
 # ---------------------------------------------------------
 # 3. PROCESAMIENTO PRINCIPAL SIFAP + CRUCE
@@ -415,19 +502,22 @@ if archivo_sifap is not None:
             try:
                 catalogo = cargar_catalogo_obras(archivo_bd)
             except Exception as err_bd:
-                st.warning(f"⚠️ No se pudo leer el archivo de Obras y Acciones: {err_bd}. Puedes continuar capturando los datos manualmente en la tabla.")
+                st.warning(f"⚠️ No se pudo leer el archivo de Obras y Acciones: {err_bd}. Se aplicará rescate desde el texto de las obras.")
 
         df_raw = pd.read_excel(archivo_sifap, sheet_name=hoja_sel)
         df_limpio = procesar_sifap(df_raw, catalogo)
 
-        if catalogo:
-            exactos = df_limpio["Cruce BD"].str.startswith("🟢").sum()
-            similares = df_limpio["Cruce BD"].str.startswith("🟡").sum()
-            manuales = df_limpio["Cruce BD"].str.startswith("🔴").sum()
-            st.success(f"Cruce automático completado: **{exactos}** coincidencias exactas, **{similares}** por nombre de obra y **{manuales}** para captura manual.")
+        exactos = df_limpio["Cruce BD"].str.startswith("🟢").sum()
+        similares = df_limpio["Cruce BD"].str.startswith("🟡").sum()
+        rescate_txt = df_limpio["Cruce BD"].str.startswith("🔵").sum()
+        manuales = df_limpio["Cruce BD"].str.startswith("🔴").sum()
+        st.success(
+            f"Procesamiento completado: **{exactos}** exactos en BD, **{similares}** por nombre en BD, "
+            f"**{rescate_txt}** rescatados del texto de la obra y **{manuales}** para revisión manual."
+        )
 
         st.subheader("3. Valida y ajusta los registros antes de exportar")
-        st.info("Revisa las filas marcadas en **🟡 Nombre** o **🔴 Manual**, asigna la **Instancia en Turno** y desmarca lo que no deba incluirse.")
+        st.info("Revisa las filas marcadas en **🟡 Nombre**, **🔵 Rescate texto** o **🔴 Manual**, asigna la **Instancia en Turno** y desmarca lo que no deba incluirse.")
 
         cols_editor = [
             "Incluir", "Cruce BD", "Folio", "Instancia en Turno", "Obra", "Localidad",
